@@ -16,7 +16,8 @@
     "lint": "biome check .",
     "start": "node dist/src/main.js",
     "dev": "node --watch src/dev.ts",
-    "seal-upload": "node bin/seal-upload.ts"
+    "seal-upload": "node bin/seal-upload.ts",
+    "check-receipt": "node bin/check-receipt.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",

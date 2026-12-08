@@ -150,6 +150,18 @@ Allspice.
 
 ### Receipts
 
+The Provider page checks each receipt in your browser. To check one yourself, download it (the file
+holds the payload, the signature and the identity of the box that signed it) and run:
+
+```sh
+node bin/check-receipt.ts receipt.json sha256:<published digest>
+```
+
+The script fetches Google's attestation keys, checks the box identity as of the receipt's issue
+time (an attestation token only lasts about an hour, so it can't be checked against the current
+time), and then checks the signature. Leave out the digest to have it printed for you to compare.
+From your own code:
+
 ```ts
 import { verifyReceipt } from "./src/client/verify.ts";
 const ok = await verifyReceipt(receipt.payload, receipt.signature, identity.receiptKey.jwk);
