@@ -1,0 +1,27 @@
+{
+  "name": "allspice-sealed-box",
+  "version": "0.2.2",
+  "description": "The sealed box where providers' guidance and skills are opened and used inside Google Cloud Confidential Space. No one at Allspice can read the content.",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "biome check .",
+    "start": "node dist/src/main.js",
+    "dev": "node --watch src/dev.ts",
+    "seal-upload": "node bin/seal-upload.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "^24.19.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
