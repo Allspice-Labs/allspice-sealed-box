@@ -28,4 +28,5 @@ await runBox(
     skillRunStateTtlHours: config.skillRunStateTtlHours,
   },
   "gcp",
+  config.plainListener,
 );

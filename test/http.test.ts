@@ -32,7 +32,13 @@ describe("HTTP API", async () => {
       "dropKey",
       "imageDigest",
       "receiptKey",
+      "tlsKey",
     ]);
+    expect(body.tlsKey).toEqual({ alg: "Ed25519", spkiSha256: expect.any(String) });
+    expect(body.dropKey.hybrid).toMatchObject({
+      alg: "ECDH-ES+ML-KEM-768+HKDF-SHA256+A256GCM",
+      kem: { alg: "ML-KEM-768" },
+    });
     expect(body.attestation).toBeNull();
     expect(body.imageDigest).toBeNull();
     expect(body.dropKey).toMatchObject({

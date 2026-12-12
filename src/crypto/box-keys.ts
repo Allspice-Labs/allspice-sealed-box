@@ -1,29 +1,47 @@
 /**
- * The box's own two key pairs, made fresh in memory every time the box starts and never stored:
+ * The box's own key pairs, made fresh in memory every time the box starts and never stored:
  *  - the drop key (ECDH P-256): providers encrypt uploads to it (src/client/encrypt-for-box.ts);
- *  - the receipt key (Ed25519): the box signs receipts with it.
- * The private halves cannot be exported (`extractable: false`), so no code path can send them
- * anywhere. Both public keys are bound to the attested image through the attestation nonces
- * (src/box/box.ts, identity), so a key a box presents can be traced to the image that made it.
+ *  - the hybrid drop key's ML-KEM-768 half (0.3.0): version 2 uploads are encrypted to both, so
+ *    they stay closed to a future quantum computer;
+ *  - the receipt key (Ed25519): the box signs receipts with it;
+ *  - the TLS key (Ed25519, 0.3.0, src/crypto/tls-cert.ts): Allspice's API reaches the box over TLS
+ *    with a post-quantum key exchange and pins this key.
+ * The WebCrypto private halves cannot be exported (`extractable: false`), so no code path can send
+ * them anywhere; the TLS key is a Node KeyObject that TLS reads from memory. Every public key is
+ * bound to the attested image through the attestation nonces (src/box/box.ts, identity), so a key
+ * a box presents can be traced to the image that made it.
  */
 
 import {
   DROP_ALG,
+  DROP_ALG_V2,
   type DropEnvelope,
+  type DropEnvelopeV2,
   deriveDropAesKey,
+  deriveHybridAesKey,
   dropAad,
   dropKeyId,
   type EcPublicJwk,
   type EnvelopeKind,
   fromBase64Url,
+  type HybridDropKey,
+  hybridInfo,
+  hybridKeyId,
+  KEM_ALG,
+  kemSubtle,
   toBase64Url,
 } from "../client/encrypt-for-box.ts";
-import { canonicalJson, publicKeyNonce } from "../client/verify.ts";
+import { canonicalJson, publicKeyNonce, rawKeyNonce } from "../client/verify.ts";
 import { BoxError } from "../errors.ts";
+import { makeTlsIdentity, type TlsIdentity } from "./tls-cert.ts";
 
 export type BoxKeys = {
   drop: { privateKey: CryptoKey; jwk: EcPublicJwk; kid: string };
+  /** 0.3.0: the ML-KEM-768 half of the hybrid drop key. */
+  kem: { privateKey: CryptoKey; hybrid: HybridDropKey };
   receipt: { privateKey: CryptoKey; jwk: { kty: "OKP"; crv: "Ed25519"; x: string } };
+  /** 0.3.0: the TLS key and certificate. */
+  tls: TlsIdentity;
   nonces: string[];
 };
 
@@ -44,10 +62,42 @@ export async function generateBoxKeys(): Promise<BoxKeys> {
     y: dropPublic.y ?? "",
   };
   const receiptJwk = { kty: "OKP", crv: "Ed25519", x: receiptPublic.x ?? "" } as const;
+  // TypeScript's DOM types don't name ML-KEM's usages yet.
+  const kemUsages = ["encapsulateBits", "decapsulateBits"] as unknown as KeyUsage[];
+  const kem = (await crypto.subtle.generateKey(
+    { name: KEM_ALG },
+    false,
+    kemUsages,
+  )) as CryptoKeyPair;
+  const kemPublic = toBase64Url(
+    new Uint8Array(
+      await (
+        crypto.subtle as unknown as {
+          exportKey(format: "raw-public", key: CryptoKey): Promise<ArrayBuffer>;
+        }
+      ).exportKey("raw-public", kem.publicKey),
+    ),
+  );
+  const tls = makeTlsIdentity();
   return {
     drop: { privateKey: drop.privateKey, jwk: dropJwk, kid: await dropKeyId(dropJwk) },
+    kem: {
+      privateKey: kem.privateKey,
+      hybrid: {
+        alg: DROP_ALG_V2,
+        kid: await hybridKeyId(dropJwk, kemPublic),
+        kem: { alg: KEM_ALG, publicKey: kemPublic },
+      },
+    },
     receipt: { privateKey: receipt.privateKey, jwk: receiptJwk },
-    nonces: [await publicKeyNonce(dropJwk), await publicKeyNonce(receiptJwk)],
+    tls,
+    // Four of the token's six nonces: drop P-256, receipt, drop ML-KEM, TLS.
+    nonces: [
+      await publicKeyNonce(dropJwk),
+      await publicKeyNonce(receiptJwk),
+      await rawKeyNonce(kemPublic),
+      tls.nonce,
+    ],
   };
 }
 
@@ -56,18 +106,28 @@ const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const MAX_ENVELOPE_CHARS = 2_000_000;
 export const MAX_LIBRARY_ENVELOPE_CHARS = 64_000_000;
 
-/** Opens an upload envelope with the drop key; returns the parsed JSON content. */
+/** base64url of 1088 bytes, without padding. */
+const KEM_CIPHERTEXT_CHARS = 1451;
+
+/**
+ * Opens an upload envelope with the drop key (version 1) or the hybrid drop key (version 2, from
+ * 0.3.0); returns the parsed JSON content.
+ */
 export async function openEnvelope(
   keys: BoxKeys,
   envelope: unknown,
   providerId: string,
   kind: EnvelopeKind,
 ): Promise<unknown> {
-  const e = envelope as Partial<DropEnvelope> | null;
   const max =
     kind === "library" || kind === "library-delta"
       ? MAX_LIBRARY_ENVELOPE_CHARS
       : MAX_ENVELOPE_CHARS;
+  if ((envelope as { v?: unknown } | null)?.v === 2)
+    return parse(
+      await openHybrid(keys, envelope as Partial<DropEnvelopeV2>, providerId, kind, max),
+    );
+  const e = envelope as Partial<DropEnvelope> | null;
   if (
     e?.v !== 1 ||
     e.alg !== DROP_ALG ||
@@ -102,11 +162,75 @@ export async function openEnvelope(
   } catch (error) {
     throw new BoxError("cannot_open", { cause: error });
   }
+  return parse(text);
+}
+
+function parse(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
     // JSON.parse's message quotes the input, so the cause is deliberately not kept.
     throw new BoxError("bad_shape");
+  }
+}
+
+async function openHybrid(
+  keys: BoxKeys,
+  e: Partial<DropEnvelopeV2>,
+  providerId: string,
+  kind: EnvelopeKind,
+  max: number,
+): Promise<string> {
+  if (
+    e.alg !== DROP_ALG_V2 ||
+    typeof e.kid !== "string" ||
+    typeof e.iv !== "string" ||
+    typeof e.ciphertext !== "string" ||
+    e.ciphertext.length > max ||
+    !BASE64URL.test(e.ciphertext) ||
+    typeof e.kem !== "string" ||
+    e.kem.length !== KEM_CIPHERTEXT_CHARS ||
+    !BASE64URL.test(e.kem) ||
+    e.epk?.kty !== "EC" ||
+    e.epk.crv !== "P-256" ||
+    typeof e.epk.x !== "string" ||
+    typeof e.epk.y !== "string"
+  )
+    throw new BoxError("bad_request");
+  if (e.kid !== keys.kem.hybrid.kid) throw new BoxError("drop_key_changed");
+  try {
+    const ephemeral = await crypto.subtle.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: e.epk.x, y: e.epk.y },
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      [],
+    );
+    const ecdh = await crypto.subtle.deriveBits(
+      { name: "ECDH", public: ephemeral },
+      keys.drop.privateKey,
+      256,
+    );
+    const kemCiphertext = fromBase64Url(e.kem);
+    const kemShared = await kemSubtle().decapsulateBits(
+      { name: KEM_ALG },
+      keys.kem.privateKey,
+      kemCiphertext,
+    );
+    const aesKey = await deriveHybridAesKey(
+      ecdh,
+      kemShared,
+      await hybridInfo(e.kid, e.epk, kemCiphertext),
+      "decrypt",
+    );
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: fromBase64Url(e.iv), additionalData: dropAad(providerId, kind) },
+      aesKey,
+      fromBase64Url(e.ciphertext),
+    );
+    return new TextDecoder("utf-8", { fatal: true }).decode(plain);
+  } catch (error) {
+    throw new BoxError("cannot_open", { cause: error });
   }
 }
 

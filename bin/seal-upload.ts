@@ -13,10 +13,15 @@
  *                skill:         {"name","description","body"}
  *
  * Prints the envelope; paste or upload it on your Provider page. Uses only Node 24 itself and
- * src/client/encrypt-for-box.ts (no other code, no network).
+ * src/client/encrypt-for-box.ts (no other code, no network). With a 0.3.0 box (its identity lists
+ * `dropKey.hybrid`) the envelope is version 2, post-quantum (Node 24 has ML-KEM-768).
  */
 import { readFileSync } from "node:fs";
-import { type EnvelopeKind, encryptForBox } from "../src/client/encrypt-for-box.ts";
+import {
+  type EnvelopeKind,
+  encryptForBox,
+  type HybridDropKey,
+} from "../src/client/encrypt-for-box.ts";
 
 const KINDS: readonly string[] = ["guidance", "library", "library-delta", "skill"];
 const [identityPath, providerId, kind, contentPath] = process.argv.slice(2);
@@ -28,7 +33,10 @@ if (!identityPath || !providerId || !kind || !KINDS.includes(kind) || !contentPa
 }
 
 const identity = JSON.parse(readFileSync(identityPath, "utf8")) as {
-  dropKey?: { jwk?: { kty: "EC"; crv: "P-256"; x: string; y: string } };
+  dropKey?: {
+    jwk?: { kty: "EC"; crv: "P-256"; x: string; y: string };
+    hybrid?: HybridDropKey;
+  };
 };
 if (!identity.dropKey?.jwk) {
   process.stderr.write("identity.json has no dropKey.jwk\n");
@@ -40,5 +48,8 @@ const envelope = await encryptForBox(
   providerId,
   kind as EnvelopeKind,
   content,
+  identity.dropKey.hybrid,
 );
+if (identity.dropKey.hybrid && envelope.v !== 2)
+  process.stderr.write("note: this Node has no ML-KEM-768, so the envelope is version 1\n");
 process.stdout.write(`${JSON.stringify(envelope, null, 2)}\n`);

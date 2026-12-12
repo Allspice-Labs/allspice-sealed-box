@@ -30,9 +30,9 @@ USER nonroot
 #    cannot be started in this image.
 #  - log_redirect=always: logs go to Cloud Logging even on the production image; they hold only
 #    ids, counts, codes and timings (src/log.ts).
-LABEL "tee.launch_policy.allow_env_override"="CALLER_PUBLIC_KEY,WIP_PROVIDER_AUDIENCE,VERTEX_PROJECT,VERTEX_LOCATION,VERTEX_MODEL,VERTEX_EMBEDDING_MODEL,ASKS_PER_PROVIDER_PER_DAY,ASKS_PER_SPACE_PER_DAY,SKILL_RUNS_PER_PROVIDER_PER_DAY,SKILL_RUNS_PER_SPACE_PER_DAY,SKILL_RUN_STATE_TTL_HOURS"
+LABEL "tee.launch_policy.allow_env_override"="CALLER_PUBLIC_KEY,PLAIN_LISTENER,WIP_PROVIDER_AUDIENCE,VERTEX_PROJECT,VERTEX_LOCATION,VERTEX_MODEL,VERTEX_EMBEDDING_MODEL,ASKS_PER_PROVIDER_PER_DAY,ASKS_PER_SPACE_PER_DAY,SKILL_RUNS_PER_PROVIDER_PER_DAY,SKILL_RUNS_PER_SPACE_PER_DAY,SKILL_RUN_STATE_TTL_HOURS"
 LABEL "tee.launch_policy.allow_cmd_override"="false"
 LABEL "tee.launch_policy.log_redirect"="always"
 
-EXPOSE 8080
+EXPOSE 8080 8443
 CMD ["dist/src/main.js"]

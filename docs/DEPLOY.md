@@ -321,3 +321,49 @@ runs normally send `sealedRef` and send the full copy (about 35 MB for a full 20
 when the box answers `{ needSealed: true }`. The box accepts up to 48 MB on `/v1/ask` when the body
 carries `sealed`, 1 MB otherwise, and 8 MB on `/v1/skill/run`. A first seal of 5,000 entries makes
 5,000 embedding calls and can take a few minutes.
+
+### Releasing 0.3.0 (post-quantum: hybrid uploads and TLS)
+
+0.3.0 adds a hybrid post-quantum drop key (P-256 and ML-KEM-768 together; version 2 envelopes)
+and a TLS listener on port 8443 that accepts only TLS 1.3 with X25519MLKEM768. Its TLS key is
+made inside the image and bound to the attestation, and Allspice's API pins it. The plain listener
+on 8080 keeps running so nothing breaks while the API moves; `PLAIN_LISTENER=off` (a new tee-env
+variable the launch policy allows) turns it off afterwards. Every 0.2 request keeps working.
+
+Order: Allspice's API must trust the new digest, and run code that understands the new identity, before the
+VM switches; the API moves to 8443 only after the box serves it.
+
+```sh
+# 1. src/version.ts is 0.3.0. Build and push, then record the digest (IMAGE_DIGEST_0_3_0).
+docker buildx build --platform linux/amd64 \
+  -t us-docker.pkg.dev/alli-sealed/sealed-box/box:0.3.0 --push .
+docker buildx imagetools inspect us-docker.pkg.dev/alli-sealed/sealed-box/box:0.3.0
+```
+
+2. Add `IMAGE_DIGEST_0_3_0` to the API's `SEALED_BOX_RELEASES`, then deploy the API (the
+   release that pins the TLS key and sends version 2 envelopes; it still speaks plain HTTP to the
+   box until step 7).
+3. Admit the new digest on the key ring (step 4a).
+4. Open 8443 from the API, beside 8080:
+
+```sh
+gcloud compute firewall-rules update sealed-box-from-api --rules=tcp:8080,tcp:8443 \
+  --project=alli-sealed
+```
+
+5. Switch the VM in place: `gcloud compute instances add-metadata` with the new
+   `tee-image-reference`, then **stop and start** it (not `reset`). The IP stays.
+6. Check `/v1/identity` from the API's server: `boxVersion` 0.3.0, the new `imageDigest`, and
+   `dropKey.hybrid` and `tlsKey` present. Check the TLS listener from the API's VM:
+   `echo | openssl s_client -connect BOX_INTERNAL_IP:8443 -groups X25519MLKEM768 -brief`
+   (expect `Negotiated TLS1.3 group: X25519MLKEM768`; needs OpenSSL 3.5 or later, so run it in a
+   `node:24` container if the VM's OpenSSL is older).
+7. Move the API to TLS: `SEALED_BOX_URL=https://BOX_INTERNAL_IP:8443` in `/srv/alli/.env`, then
+   `deploy.sh --redeploy`. Check a Provider page upload and an ask.
+8. Close the plain port: `gcloud compute firewall-rules update sealed-box-from-api
+   --rules=tcp:8443 --project=alli-sealed`. Then add `tee-env-PLAIN_LISTENER=off` to the VM's
+   metadata at the next stop and start, so the box no longer listens on 8080 at all.
+9. Remove the previous release's digest's key-ring binding.
+
+A restart makes new keys, including the TLS key: The API notices the new key, reads `/v1/identity`
+again, checks it against the attestation and pins the new key.

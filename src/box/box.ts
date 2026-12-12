@@ -386,8 +386,12 @@ export class Box {
         alg: "ECDH-ES+HKDF-SHA256+A256GCM",
         kid: this.keys.drop.kid,
         jwk: this.keys.drop.jwk,
+        // 0.3.0: version 2 uploads are encrypted to this and the P-256 key together.
+        hybrid: this.keys.kem.hybrid,
       },
       receiptKey: { alg: "Ed25519", jwk: this.keys.receipt.jwk },
+      // 0.3.0: the key the box's TLS listener presents; Allspice's API pins it.
+      tlsKey: { alg: "Ed25519", spkiSha256: this.keys.tls.spkiSha256 },
       attestation: this.attestation.token,
     };
   }

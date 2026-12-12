@@ -205,3 +205,20 @@ Allspice Agents decides who may use a library or skill: the provider's customers
 Allspice Agents enforces that before every call. The box can't check it, because it doesn't know
 Allspice Agents' customers; it does count every use per item and per space, and those counts appear
 on the signed receipt.
+
+## 0.3.0: post-quantum
+
+Nothing a 0.2 caller sends changes. 0.3.0 adds:
+
+- **Hybrid drop key.** `/v1/identity` `dropKey` gains `hybrid: { alg:
+  "ECDH-ES+ML-KEM-768+HKDF-SHA256+A256GCM", kid, kem: { alg: "ML-KEM-768", publicKey } }`
+  (`publicKey`: base64url of the 1184-byte raw key). A seal's envelope may be version 2:
+  `{ v: 2, alg, kid, epk, kem, iv, ciphertext }`, where `kem` is the base64url ML-KEM-768
+  ciphertext (1088 bytes) and the AES-256-GCM key is HKDF-SHA256 over the P-256 and ML-KEM
+  shared secrets together (`src/client/encrypt-for-box.ts` has the exact steps). Version 1
+  envelopes still open. A version 2 envelope for an older key answers `drop_key_changed`.
+- **TLS key.** `/v1/identity` gains `tlsKey: { alg: "Ed25519", spkiSha256 }`, the base64url
+  SHA-256 of the key the TLS listener (port 8443) presents. Callers pin it.
+- **Nonces.** The attestation carries four nonces: the drop key, the receipt key, the ML-KEM drop
+  key (hex SHA-256 of its raw bytes) and the TLS key (`spkiSha256` in hex).
+- **Listeners.** 8443: TLS 1.3, X25519MLKEM768 only. 8080: plain, unless `PLAIN_LISTENER=off`.

@@ -6,7 +6,14 @@
  * message, and nothing from a request body is ever logged.
  */
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type RequestListener,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import { createServer as createTlsServer, type Server as TlsServer } from "node:https";
 import type { Box } from "../box/box.ts";
 import { BoxError, errorCode } from "../errors.ts";
 import { log } from "../log.ts";
@@ -96,10 +103,11 @@ export function routes(box: Box): Record<string, Route> {
   };
 }
 
-export function createBoxServer(box: Box): Server {
+/** The request handler both listeners share. */
+export function boxRequestListener(box: Box): RequestListener {
   const table = routes(box);
   const knownPaths = new Set(Object.keys(table).map((key) => key.split(" ")[1]));
-  const server = createServer(async (request, response) => {
+  return async (request, response) => {
     const started = performance.now();
     const requestId = randomUUID();
     const path = (request.url ?? "/").split("?")[0] ?? "/";
@@ -123,8 +131,36 @@ export function createBoxServer(box: Box): Server {
         ...(code ? { code } : {}),
       });
     }
-  });
+  };
+}
+
+function limitTimes<T extends Server | TlsServer>(server: T): T {
   server.requestTimeout = 120_000;
   server.headersTimeout = 10_000;
   return server;
+}
+
+/** The plain HTTP listener (port 8080), kept through the move to TLS. */
+export function createBoxServer(box: Box): Server {
+  return limitTimes(createServer(boxRequestListener(box)));
+}
+
+/**
+ * 0.3.0: the TLS listener (port 8443). TLS 1.3 only, and the hybrid post-quantum key exchange
+ * X25519MLKEM768 is the only group it accepts, so a client that offers only classical groups, or
+ * an older TLS version, gets no connection. Its key and certificate are the box's TLS identity
+ * (src/crypto/tls-cert.ts), which `/v1/identity` lists and the attestation binds.
+ */
+export function createBoxTlsServer(box: Box): TlsServer {
+  return limitTimes(
+    createTlsServer(
+      {
+        key: box.keys.tls.keyPem,
+        cert: box.keys.tls.certPem,
+        minVersion: "TLSv1.3",
+        ecdhCurve: "X25519MLKEM768",
+      },
+      boxRequestListener(box),
+    ),
+  );
 }

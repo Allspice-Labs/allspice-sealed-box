@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { toBase64Url } from "../src/client/encrypt-for-box.ts";
 import { publicKeyNonce, verifyIdentity, verifyReceipt } from "../src/client/verify.ts";
-import type { Attestor } from "../src/ports.ts";
-import { KEY, makeBox, PROVIDER, sealThrough, token } from "./helpers.ts";
+import { fakeAttestation, KEY, makeBox, PROVIDER, sealThrough, token } from "./helpers.ts";
 
 const CHANGE = {
   time: "2026-12-01T10:00:00Z",
@@ -77,50 +75,6 @@ describe("receipts", () => {
     ).rejects.toMatchObject({ code: "wrong_key" });
   });
 });
-
-/** A stand-in for Google's attestation service: an RS256 JWT with Confidential Space claims. */
-async function fakeAttestation() {
-  const rsa = (await crypto.subtle.generateKey(
-    {
-      name: "RSASSA-PKCS1-v1_5",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
-  const jwk = {
-    ...((await crypto.subtle.exportKey("jwk", rsa.publicKey)) as JsonWebKey),
-    kid: "k1",
-  };
-  const digest = `sha256:${"a".repeat(64)}`;
-  const attestor: Attestor = {
-    async token(audience, nonces) {
-      const enc = (value: object) => toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
-      const head = enc({ alg: "RS256", kid: "k1", typ: "JWT" });
-      const body = enc({
-        iss: "https://confidentialcomputing.googleapis.com",
-        aud: audience,
-        exp: Math.floor(Date.now() / 1000) + 3600,
-        swname: "CONFIDENTIAL_SPACE",
-        dbgstat: "disabled-since-boot",
-        eat_nonce: nonces,
-        submods: { container: { image_digest: digest } },
-      });
-      const sig = await crypto.subtle.sign(
-        "RSASSA-PKCS1-v1_5",
-        rsa.privateKey,
-        new TextEncoder().encode(`${head}.${body}`),
-      );
-      return `${head}.${body}.${toBase64Url(new Uint8Array(sig))}`;
-    },
-    async imageDigest() {
-      return digest;
-    },
-  };
-  return { attestor, jwks: { keys: [jwk] }, digest };
-}
 
 describe("identity binding", () => {
   it("ties the receipt key to the attested image through the nonces", async () => {

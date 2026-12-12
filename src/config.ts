@@ -43,6 +43,8 @@ export const GCP_ENV_VARS = [
   "SKILL_RUNS_PER_PROVIDER_PER_DAY",
   "SKILL_RUNS_PER_SPACE_PER_DAY",
   "SKILL_RUN_STATE_TTL_HOURS",
+  // 0.3.0: "off" stops the plain listener on 8080 once Allspice's API uses the TLS one (8443).
+  "PLAIN_LISTENER",
 ] as const;
 export type GcpEnvVar = (typeof GCP_ENV_VARS)[number];
 
@@ -60,6 +62,7 @@ const PATTERNS: Record<GcpEnvVar, RegExp> = {
   SKILL_RUNS_PER_PROVIDER_PER_DAY: /^[0-9]{1,7}$/,
   SKILL_RUNS_PER_SPACE_PER_DAY: /^[0-9]{1,7}$/,
   SKILL_RUN_STATE_TTL_HOURS: /^[1-9][0-9]{0,2}$/,
+  PLAIN_LISTENER: /^(on|off)$/,
 };
 
 const DEFAULTS: Partial<Record<GcpEnvVar, string>> = {
@@ -71,6 +74,7 @@ const DEFAULTS: Partial<Record<GcpEnvVar, string>> = {
   SKILL_RUNS_PER_PROVIDER_PER_DAY: "5000",
   SKILL_RUNS_PER_SPACE_PER_DAY: "200",
   SKILL_RUN_STATE_TTL_HOURS: "168",
+  PLAIN_LISTENER: "on",
 };
 
 /**
@@ -94,6 +98,8 @@ export type GcpConfig = {
   vertex: { project: string; location: string; model: string; embeddingModel: string };
   limits: Limits;
   skillRunStateTtlHours: number;
+  /** 0.3.0: whether the plain HTTP listener (8080) runs beside the TLS one (8443). */
+  plainListener: boolean;
 };
 
 /** Reads one variable through the allowlist; any name outside GCP_ENV_VARS cannot be read. */
@@ -122,6 +128,7 @@ export function gcpConfigFromEnv(env: Record<string, string | undefined> = proce
       skillRunsPerSpacePerDay: Number(read(env, "SKILL_RUNS_PER_SPACE_PER_DAY")),
     },
     skillRunStateTtlHours: stateTtlHours(read(env, "SKILL_RUN_STATE_TTL_HOURS")),
+    plainListener: read(env, "PLAIN_LISTENER") === "on",
   };
 }
 

@@ -63,6 +63,11 @@ phone number. Skills are instructions the agent acts on, so every check applies 
 
 ## API
 
+From 0.3.0 the box also serves every route over TLS on port 8443, with TLS 1.3 and the hybrid
+post-quantum key exchange X25519MLKEM768 as the only options. Its TLS key is made inside the
+attested image and listed in `/v1/identity` (`tlsKey.spkiSha256`), and Allspice's API pins it. The
+plain port 8080 stays until the API has moved; `PLAIN_LISTENER=off` turns it off.
+
 All routes take and return JSON, are reachable only from Allspice's internal network, and require a
 short-lived token signed by the Allspice API for that route (`src/crypto/caller-token.ts`).
 
@@ -125,18 +130,20 @@ off and refuses to call it otherwise (`src/adapters/gcp/vertex.ts`).
 
 ### The box
 
-`GET /v1/identity` returns the box's version, image digest, two public keys (the drop key that
-uploads are encrypted to and the receipt key that signs receipts) and Google's attestation token.
-The token's nonces are the SHA-256 hashes of both public keys, which proves the keys were created
-inside the attested image. `verifyIdentity` in `src/client/verify.ts` checks that:
+`GET /v1/identity` returns the box's version, its image digest, its public keys (the drop key
+uploads are encrypted to, the receipt key receipts are signed with, and from 0.3.0 the ML-KEM-768
+half of the hybrid drop key and the TLS key) and Google's attestation token. The token's nonces
+are the SHA-256 of each public key, so the token proves those keys were made inside the attested
+image. `verifyIdentity` in `src/client/verify.ts` checks all of this:
 
 1. the token is signed by Google's attestation service (keys from
-   `https://confidentialcomputing.googleapis.com/.well-known/openid-configuration`, `jwks_uri`) and
-   has not expired;
-2. it describes a production Confidential Space image (`swname` is `CONFIDENTIAL_SPACE`, `dbgstat`
-   is `disabled-since-boot`);
-3. its nonces include the hashes of the drop key and the receipt key;
-4. `submods.container.image_digest` matches the digest published for the release.
+   `https://confidentialcomputing.googleapis.com/.well-known/openid-configuration` → `jwks_uri`),
+   and has not expired;
+2. it describes a production Confidential Space image (`swname` = `CONFIDENTIAL_SPACE`,
+   `dbgstat` = `disabled-since-boot`);
+3. its nonces include the hash of the drop key and of the receipt key, and of the ML-KEM drop key
+   (`dropKey.hybrid.kem.publicKey`) and the TLS key (`tlsKey.spkiSha256`) when the box lists them;
+4. its `submods.container.image_digest` equals the digest published for the release.
 
 The box creates new keys each time it starts, so check its identity again after a restart.
 
@@ -192,6 +199,10 @@ node bin/seal-upload.ts identity.json <provider id> <kind> content.json > envelo
   show use.
 - Uploading through our web page means trusting that page to encrypt to the real box. Use
   `bin/seal-upload.ts` to avoid that.
+- Post-quantum uploads need ML-KEM in the browser. A 0.3.0 box opens version 2 envelopes,
+  encrypted to its P-256 and ML-KEM-768 keys together, and version 1 envelopes (P-256 only).
+  The upload page and `bin/seal-upload.ts` make version 2 where WebCrypto has ML-KEM-768
+  (Node 24, current Chrome) and version 1 elsewhere.
 - Allspice builds and releases the image. Each release has to be admitted to your key's rule, and
   that change appears on your receipts.
 - The content check is a set of patterns. It catches common problems and occasionally flags harmless
@@ -211,7 +222,7 @@ pnpm install
 pnpm check                 # type check
 pnpm lint                  # Biome
 pnpm test                  # Vitest, local adapters only
-pnpm dev                   # local box on :8080 with a fake KMS, model and audit log
+pnpm dev                   # local box on :8080 (plain) and :8443 (TLS) with a fake KMS, model and audit log
 pnpm build && pnpm start   # production entry point (requires Confidential Space)
 ```
 

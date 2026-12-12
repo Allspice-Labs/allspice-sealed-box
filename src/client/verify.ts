@@ -73,6 +73,20 @@ export async function publicKeyNonce(jwk: Ed25519PublicJwk | { kty: "EC"; x: str
   return hex(await crypto.subtle.digest("SHA-256", raw));
 }
 
+/**
+ * 0.3.0: the nonce for a key given as raw bytes in base64url (the ML-KEM-768 drop key): lowercase
+ * hex SHA-256 of those bytes. For the TLS key the box lists the hash itself (`tlsKey.spkiSha256`,
+ * base64url), and its nonce is the same hash in hex: see `hashNonce`.
+ */
+export async function rawKeyNonce(rawBase64Url: string) {
+  return hex(await crypto.subtle.digest("SHA-256", fromBase64Url(rawBase64Url)));
+}
+
+/** A base64url SHA-256 (such as `tlsKey.spkiSha256`) as the lowercase hex nonce the box sends. */
+export function hashNonce(sha256Base64Url: string) {
+  return hex(fromBase64Url(sha256Base64Url).buffer);
+}
+
 export type IdentityCheck = { ok: true; imageDigest: string } | { ok: false; reason: string };
 
 type Jwks = { keys: (JsonWebKey & { kid?: string })[] };
@@ -84,14 +98,18 @@ type Jwks = { keys: (JsonWebKey & { kid?: string })[] };
  *  - it has not expired, and comes from a production Confidential Space image
  *    (`swname` CONFIDENTIAL_SPACE, `dbgstat` disabled-since-boot),
  *  - its nonces include the hash of the receipt key (so receipts signed by that key came from
- *    this image) and of the drop key,
+ *    this image) and of the drop key, and from 0.3.0 of the ML-KEM drop key and the TLS key,
  *  - the image digest equals the published release digest you expect.
  */
 export async function verifyIdentity(
   identity: {
     attestation: string | null;
-    dropKey: { jwk: { kty: "EC"; x: string; y: string } };
+    dropKey: {
+      jwk: { kty: "EC"; x: string; y: string };
+      hybrid?: { kem: { publicKey: string } } | null;
+    };
     receiptKey: { jwk: Ed25519PublicJwk };
+    tlsKey?: { spkiSha256: string } | null;
   },
   expectedImageDigest: string,
   jwks: Jwks,
@@ -135,6 +153,12 @@ export async function verifyIdentity(
     return { ok: false, reason: "receipt key not bound to the attestation" };
   if (!nonces.includes(await publicKeyNonce(identity.dropKey.jwk)))
     return { ok: false, reason: "drop key not bound to the attestation" };
+  // 0.3.0: every key a box lists must be bound too.
+  const hybrid = identity.dropKey.hybrid;
+  if (hybrid && !nonces.includes(await rawKeyNonce(hybrid.kem.publicKey)))
+    return { ok: false, reason: "ML-KEM drop key not bound to the attestation" };
+  if (identity.tlsKey && !nonces.includes(hashNonce(identity.tlsKey.spkiSha256)))
+    return { ok: false, reason: "TLS key not bound to the attestation" };
   const digest = claims.submods?.container?.image_digest;
   if (digest !== expectedImageDigest) return { ok: false, reason: "different image digest" };
   return { ok: true, imageDigest: digest };
