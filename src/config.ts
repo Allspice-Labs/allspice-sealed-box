@@ -33,6 +33,8 @@ export function providerKeyName(providerId: string): string {
 /** The variables the production image reads; the Dockerfile label must list exactly these. */
 export const GCP_ENV_VARS = [
   "CALLER_PUBLIC_KEY",
+  // 0.4.0: optional; when set, caller tokens must carry a valid ML-DSA-65 signature as well.
+  "CALLER_MLDSA_PUBLIC_KEY",
   "WIP_PROVIDER_AUDIENCE",
   "VERTEX_PROJECT",
   "VERTEX_LOCATION",
@@ -51,6 +53,8 @@ export type GcpEnvVar = (typeof GCP_ENV_VARS)[number];
 const PATTERNS: Record<GcpEnvVar, RegExp> = {
   // Raw Ed25519 public key of Allspice's API, base64url (32 bytes = 43 characters).
   CALLER_PUBLIC_KEY: /^[A-Za-z0-9_-]{43}$/,
+  // Raw ML-DSA-65 public key of Allspice's API, base64url (1952 bytes = 2603 characters).
+  CALLER_MLDSA_PUBLIC_KEY: /^[A-Za-z0-9_-]{2603}$/,
   WIP_PROVIDER_AUDIENCE:
     /^\/\/iam\.googleapis\.com\/projects\/[0-9]{1,20}\/locations\/global\/workloadIdentityPools\/[a-z0-9-]{4,32}\/providers\/[a-z0-9-]{4,32}$/,
   VERTEX_PROJECT: /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/,
@@ -94,6 +98,8 @@ export type Limits = {
 
 export type GcpConfig = {
   callerPublicKey: string;
+  /** 0.4.0: null when unset (caller tokens are then checked with Ed25519 alone, as before). */
+  callerMldsaPublicKey: string | null;
   wipProviderAudience: string;
   vertex: { project: string; location: string; model: string; embeddingModel: string };
   limits: Limits;
@@ -111,9 +117,15 @@ function read(env: Record<string, string | undefined>, name: GcpEnvVar): string 
   return value;
 }
 
+/** Like `read`, for a variable with no default: null when it is unset or empty. */
+function readOptional(env: Record<string, string | undefined>, name: GcpEnvVar): string | null {
+  return env[name]?.trim() ? read(env, name) : null;
+}
+
 export function gcpConfigFromEnv(env: Record<string, string | undefined> = process.env): GcpConfig {
   return {
     callerPublicKey: read(env, "CALLER_PUBLIC_KEY"),
+    callerMldsaPublicKey: readOptional(env, "CALLER_MLDSA_PUBLIC_KEY"),
     wipProviderAudience: read(env, "WIP_PROVIDER_AUDIENCE"),
     vertex: {
       project: read(env, "VERTEX_PROJECT"),

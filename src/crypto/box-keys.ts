@@ -4,8 +4,10 @@
  *  - the hybrid drop key's ML-KEM-768 half (0.3.0): version 2 uploads are encrypted to both, so
  *    they stay closed to a future quantum computer;
  *  - the receipt key (Ed25519): the box signs receipts with it;
- *  - the TLS key (Ed25519, 0.3.0, src/crypto/tls-cert.ts): Allspice's API reaches the box over TLS
- *    with a post-quantum key exchange and pins this key.
+ *  - the receipt key's ML-DSA-65 half (0.4.0): every receipt also carries a post-quantum
+ *    signature over the same bytes;
+ *  - the TLS key (0.3.0, src/crypto/tls-cert.ts; ML-DSA-65 from 0.4.0): Allspice's API reaches the
+ *    box over TLS with a post-quantum key exchange and pins this key.
  * The WebCrypto private halves cannot be exported (`extractable: false`), so no code path can send
  * them anywhere; the TLS key is a Node KeyObject that TLS reads from memory. Every public key is
  * bound to the attested image through the attestation nonces (src/box/box.ts, identity), so a key
@@ -31,7 +33,13 @@ import {
   kemSubtle,
   toBase64Url,
 } from "../client/encrypt-for-box.ts";
-import { canonicalJson, publicKeyNonce, rawKeyNonce } from "../client/verify.ts";
+import {
+  canonicalJson,
+  MLDSA_ALG,
+  type MlDsaPublicKey,
+  publicKeyNonce,
+  rawKeyNonce,
+} from "../client/verify.ts";
 import { BoxError } from "../errors.ts";
 import { makeTlsIdentity, type TlsIdentity } from "./tls-cert.ts";
 
@@ -39,7 +47,12 @@ export type BoxKeys = {
   drop: { privateKey: CryptoKey; jwk: EcPublicJwk; kid: string };
   /** 0.3.0: the ML-KEM-768 half of the hybrid drop key. */
   kem: { privateKey: CryptoKey; hybrid: HybridDropKey };
-  receipt: { privateKey: CryptoKey; jwk: { kty: "OKP"; crv: "Ed25519"; x: string } };
+  receipt: {
+    privateKey: CryptoKey;
+    jwk: { kty: "OKP"; crv: "Ed25519"; x: string };
+    /** 0.4.0: the ML-DSA-65 half; receipts carry both signatures. */
+    mldsa: { privateKey: CryptoKey; publicKey: MlDsaPublicKey };
+  };
   /** 0.3.0: the TLS key and certificate. */
   tls: TlsIdentity;
   nonces: string[];
@@ -78,6 +91,19 @@ export async function generateBoxKeys(): Promise<BoxKeys> {
       ).exportKey("raw-public", kem.publicKey),
     ),
   );
+  const mldsa = (await crypto.subtle.generateKey({ name: MLDSA_ALG }, false, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const mldsaPublic = toBase64Url(
+    new Uint8Array(
+      await (
+        crypto.subtle as unknown as {
+          exportKey(format: "raw-public", key: CryptoKey): Promise<ArrayBuffer>;
+        }
+      ).exportKey("raw-public", mldsa.publicKey),
+    ),
+  );
   const tls = makeTlsIdentity();
   return {
     drop: { privateKey: drop.privateKey, jwk: dropJwk, kid: await dropKeyId(dropJwk) },
@@ -89,14 +115,22 @@ export async function generateBoxKeys(): Promise<BoxKeys> {
         kem: { alg: KEM_ALG, publicKey: kemPublic },
       },
     },
-    receipt: { privateKey: receipt.privateKey, jwk: receiptJwk },
+    receipt: {
+      privateKey: receipt.privateKey,
+      jwk: receiptJwk,
+      mldsa: {
+        privateKey: mldsa.privateKey,
+        publicKey: { alg: MLDSA_ALG, publicKey: mldsaPublic },
+      },
+    },
     tls,
-    // Four of the token's six nonces: drop P-256, receipt, drop ML-KEM, TLS.
+    // Five of the token's six nonces: drop P-256, receipt, drop ML-KEM, TLS, receipt ML-DSA.
     nonces: [
       await publicKeyNonce(dropJwk),
       await publicKeyNonce(receiptJwk),
       await rawKeyNonce(kemPublic),
       tls.nonce,
+      await rawKeyNonce(mldsaPublic),
     ],
   };
 }
@@ -239,6 +273,16 @@ export async function signReceiptPayload(keys: BoxKeys, payload: unknown): Promi
   const signature = await crypto.subtle.sign(
     { name: "Ed25519" },
     keys.receipt.privateKey,
+    new TextEncoder().encode(canonicalJson(payload)),
+  );
+  return toBase64Url(new Uint8Array(signature));
+}
+
+/** 0.4.0: ML-DSA-65 signature (base64url) over the same canonicalJson(payload). */
+export async function signReceiptPayloadMlDsa(keys: BoxKeys, payload: unknown): Promise<string> {
+  const signature = await crypto.subtle.sign(
+    { name: MLDSA_ALG },
+    keys.receipt.mldsa.privateKey,
     new TextEncoder().encode(canonicalJson(payload)),
   );
   return toBase64Url(new Uint8Array(signature));

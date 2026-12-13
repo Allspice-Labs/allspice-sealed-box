@@ -7,6 +7,8 @@
  *                      with the process).
  *   DEV_CALLER_PUBLIC_KEY  base64url raw Ed25519 key; if unset, a key pair is made and a
  *                      ready-to-use caller private key (PKCS#8, base64url) is printed once.
+ *   DEV_CALLER_MLDSA_PUBLIC_KEY  optional, base64url raw ML-DSA-65 key (0.4.0); when set, caller
+ *                      tokens must carry an ML-DSA-65 signature too, as with CALLER_MLDSA_PUBLIC_KEY.
  */
 import { LocalAttestor } from "./adapters/local/attestor.ts";
 import { LocalAuditLogReader } from "./adapters/local/audit-log.ts";
@@ -14,7 +16,7 @@ import { LocalKeyService } from "./adapters/local/key-service.ts";
 import { LocalModel } from "./adapters/local/model.ts";
 import { fromBase64Url, toBase64Url } from "./client/encrypt-for-box.ts";
 import { DEFAULT_LIMITS } from "./config.ts";
-import { importCallerPublicKey } from "./crypto/caller-token.ts";
+import { importCallerMldsaPublicKey, importCallerPublicKey } from "./crypto/caller-token.ts";
 import { installCrashGuards, runBox } from "./run.ts";
 
 installCrashGuards();
@@ -45,6 +47,9 @@ await runBox(
       auditLog: new LocalAuditLogReader(),
     },
     callerPublicKey,
+    callerMldsaPublicKey: process.env.DEV_CALLER_MLDSA_PUBLIC_KEY
+      ? await importCallerMldsaPublicKey(process.env.DEV_CALLER_MLDSA_PUBLIC_KEY)
+      : null,
     limits: DEFAULT_LIMITS,
   },
   "local",

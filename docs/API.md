@@ -222,3 +222,24 @@ Nothing a 0.2 caller sends changes. 0.3.0 adds:
 - **Nonces.** The attestation carries four nonces: the drop key, the receipt key, the ML-KEM drop
   key (hex SHA-256 of its raw bytes) and the TLS key (`spkiSha256` in hex).
 - **Listeners.** 8443: TLS 1.3, X25519MLKEM768 only. 8080: plain, unless `PLAIN_LISTENER=off`.
+
+## 0.4.0: post-quantum signatures
+
+Nothing a 0.3 caller sends changes. 0.4.0 adds:
+
+- **ML-DSA-65 receipt key.** `/v1/identity` `receiptKey` gains `mldsa: { alg: "ML-DSA-65",
+  publicKey }` (`publicKey`: base64url of the 1952-byte raw public key, as WebCrypto's
+  `"raw-public"` format exports it). `receiptKey.alg` and `receiptKey.jwk` stay the Ed25519 key.
+- **Receipts.** `POST /v1/receipt` answers `{ payload, signature, mldsaSignature }`.
+  `mldsaSignature` is the base64url ML-DSA-65 signature (3309 bytes, empty context) over the
+  same canonical JSON as `signature`. `signature` is unchanged, so older checkers still work.
+- **Nonces.** The attestation carries five nonces: the four of 0.3.0, then the ML-DSA-65 receipt
+  key (hex SHA-256 of its raw bytes).
+- **TLS key.** `tlsKey.alg` is `"ML-DSA-65"`: the TLS listener's certificate and handshake
+  signature use ML-DSA-65 (OID 2.16.840.1.101.3.4.3.18). The pin is still `spkiSha256`.
+- **Caller tokens.** A token may have a third part: `claims "." ed25519sig "." mldsasig`, where
+  `mldsasig` is the base64url ML-DSA-65 signature over the same first part (4412 characters).
+  When the box has `CALLER_MLDSA_PUBLIC_KEY` (base64url raw ML-DSA-65 public key, 2603
+  characters), it requires the third part and checks both signatures. Without it, the box checks
+  the Ed25519 part as before and ignores a third part, so callers can send hybrid tokens before
+  the key is set. The `authorization` header may now be up to 8192 characters.

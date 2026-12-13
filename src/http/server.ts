@@ -70,7 +70,8 @@ async function readJsonSized(
 }
 
 function bearer(request: IncomingMessage): string | undefined {
-  const match = /^Bearer ([A-Za-z0-9_.-]{1,4096})$/.exec(request.headers.authorization ?? "");
+  // 0.4.0: a hybrid token's ML-DSA-65 part makes it about 6.5 KB.
+  const match = /^Bearer ([A-Za-z0-9_.-]{1,8192})$/.exec(request.headers.authorization ?? "");
   return match?.[1];
 }
 

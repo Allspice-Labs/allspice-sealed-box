@@ -62,6 +62,113 @@ export async function verifyReceipt(
 }
 
 /**
+ * 0.4.0: the receipt key's post-quantum half, as `/v1/identity` lists it in `receiptKey.mldsa`:
+ * `publicKey` is base64url of the 1952-byte raw ML-DSA-65 public key.
+ */
+export type MlDsaPublicKey = { alg: "ML-DSA-65"; publicKey: string };
+
+export const MLDSA_ALG = "ML-DSA-65";
+
+/** WebCrypto's ML-DSA calls, with the "raw-public" format TypeScript's DOM types don't name yet. */
+type MlDsaSubtle = {
+  importKey(
+    format: "raw-public",
+    keyData: Uint8Array<ArrayBuffer>,
+    algorithm: { name: string },
+    extractable: boolean,
+    usages: string[],
+  ): Promise<CryptoKey>;
+};
+
+/** Whether this runtime's WebCrypto has ML-DSA-65 (Node 24, some current browsers). */
+export function mldsaSupported(): Promise<boolean> {
+  return crypto.subtle.generateKey({ name: MLDSA_ALG }, false, ["sign", "verify"]).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * Checks an ML-DSA-65 signature (base64url) over `data` with a raw public key (base64url):
+ * "valid", "invalid", or "unsupported" when this runtime has no ML-DSA and so can't tell.
+ */
+export async function verifyMlDsa(
+  publicKey: string,
+  signature: string,
+  data: Uint8Array<ArrayBuffer>,
+): Promise<"valid" | "invalid" | "unsupported"> {
+  let key: CryptoKey;
+  try {
+    key = await (crypto.subtle as unknown as MlDsaSubtle).importKey(
+      "raw-public",
+      fromBase64Url(publicKey),
+      { name: MLDSA_ALG },
+      false,
+      ["verify"],
+    );
+  } catch {
+    return (await mldsaSupported()) ? "invalid" : "unsupported";
+  }
+  try {
+    return (await crypto.subtle.verify({ name: MLDSA_ALG }, key, fromBase64Url(signature), data))
+      ? "valid"
+      : "invalid";
+  } catch {
+    return "invalid";
+  }
+}
+
+/**
+ * What verifyReceiptSignatures found. `ed25519` is always checked. `mldsa`:
+ *  - "valid" or "invalid": the ML-DSA-65 signature was checked;
+ *  - "unsupported": the receipt has one, but this runtime has no ML-DSA, so only the Ed25519
+ *    signature was checked (not a failure);
+ *  - "missing": the key is listed without a signature, or a signature comes without a key (a
+ *    0.4.0 box always gives both, so one was removed);
+ *  - "absent": neither, as from a box before 0.4.0.
+ * `ok` is true when the Ed25519 signature is valid and no ML-DSA problem was found.
+ */
+export type ReceiptSignatures = {
+  ok: boolean;
+  ed25519: "valid" | "invalid";
+  mldsa: "valid" | "invalid" | "unsupported" | "missing" | "absent";
+};
+
+/**
+ * 0.4.0: checks both of a receipt's signatures: `signature` (Ed25519) and, when the box listed
+ * an ML-DSA-65 receipt key, `mldsaSignature` over the same canonical JSON. Pass the receipt key as
+ * the box's `/v1/identity` lists it (`receiptKey`).
+ */
+export async function verifyReceiptSignatures(
+  payload: unknown,
+  signatures: { signature: string; mldsaSignature?: string | null | undefined },
+  receiptKey: { jwk: Ed25519PublicJwk; mldsa?: { publicKey: string } | null | undefined },
+): Promise<ReceiptSignatures> {
+  const ed25519 = (await verifyReceipt(payload, signatures.signature, receiptKey.jwk))
+    ? "valid"
+    : "invalid";
+  const key = receiptKey.mldsa?.publicKey;
+  const signature = signatures.mldsaSignature;
+  let mldsa: ReceiptSignatures["mldsa"];
+  if (!key && !signature) mldsa = "absent";
+  else if (!key || !signature) mldsa = "missing";
+  else {
+    let data: Uint8Array<ArrayBuffer>;
+    try {
+      data = new TextEncoder().encode(canonicalJson(payload));
+    } catch {
+      return { ok: false, ed25519, mldsa: "invalid" };
+    }
+    mldsa = await verifyMlDsa(key, signature, data);
+  }
+  return {
+    ok: ed25519 === "valid" && (mldsa === "valid" || mldsa === "unsupported" || mldsa === "absent"),
+    ed25519,
+    mldsa,
+  };
+}
+
+/**
  * The nonce the box puts in its attestation token for one of its public keys: lowercase hex
  * SHA-256 of the raw public key (Ed25519: the 32-byte key; P-256: the 65-byte uncompressed point).
  */
@@ -74,7 +181,8 @@ export async function publicKeyNonce(jwk: Ed25519PublicJwk | { kty: "EC"; x: str
 }
 
 /**
- * 0.3.0: the nonce for a key given as raw bytes in base64url (the ML-KEM-768 drop key): lowercase
+ * 0.3.0: the nonce for a key given as raw bytes in base64url (the ML-KEM-768 drop key, and from
+ * 0.4.0 the ML-DSA-65 receipt key): lowercase
  * hex SHA-256 of those bytes. For the TLS key the box lists the hash itself (`tlsKey.spkiSha256`,
  * base64url), and its nonce is the same hash in hex: see `hashNonce`.
  */
@@ -98,7 +206,8 @@ type Jwks = { keys: (JsonWebKey & { kid?: string })[] };
  *  - it has not expired, and comes from a production Confidential Space image
  *    (`swname` CONFIDENTIAL_SPACE, `dbgstat` disabled-since-boot),
  *  - its nonces include the hash of the receipt key (so receipts signed by that key came from
- *    this image) and of the drop key, and from 0.3.0 of the ML-KEM drop key and the TLS key,
+ *    this image) and of the drop key, from 0.3.0 of the ML-KEM drop key and the TLS key, and from
+ *    0.4.0 of the ML-DSA-65 receipt key,
  *  - the image digest equals the published release digest you expect.
  */
 export async function verifyIdentity(
@@ -108,7 +217,7 @@ export async function verifyIdentity(
       jwk: { kty: "EC"; x: string; y: string };
       hybrid?: { kem: { publicKey: string } } | null;
     };
-    receiptKey: { jwk: Ed25519PublicJwk };
+    receiptKey: { jwk: Ed25519PublicJwk; mldsa?: { publicKey: string } | null };
     tlsKey?: { spkiSha256: string } | null;
   },
   expectedImageDigest: string,
@@ -159,6 +268,10 @@ export async function verifyIdentity(
     return { ok: false, reason: "ML-KEM drop key not bound to the attestation" };
   if (identity.tlsKey && !nonces.includes(hashNonce(identity.tlsKey.spkiSha256)))
     return { ok: false, reason: "TLS key not bound to the attestation" };
+  // 0.4.0: the ML-DSA-65 receipt key.
+  const mldsa = identity.receiptKey.mldsa;
+  if (mldsa && !nonces.includes(await rawKeyNonce(mldsa.publicKey)))
+    return { ok: false, reason: "ML-DSA receipt key not bound to the attestation" };
   const digest = claims.submods?.container?.image_digest;
   if (digest !== expectedImageDigest) return { ok: false, reason: "different image digest" };
   return { ok: true, imageDigest: digest };

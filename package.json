@@ -1,6 +1,6 @@
 {
   "name": "allspice-sealed-box",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "The sealed box where providers' guidance and skills are opened and used inside Google Cloud Confidential Space. No one at Allspice can read the content.",
   "license": "UNLICENSED",
   "private": true,

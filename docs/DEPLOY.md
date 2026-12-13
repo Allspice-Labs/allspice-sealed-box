@@ -150,6 +150,28 @@ The API reads `SEALED_BOX_CALLER_KEY=gsm:projects/API_PROJECT/secrets/sealed-box
 `SEALED_BOX_URL=http://BOX_INTERNAL_IP:8080`. The API's service account needs
 `roles/secretmanager.secretAccessor` on that secret, as for its other `gsm:` settings.
 
+From 0.4.0 the API can also hold an ML-DSA-65 caller key, so its tokens carry a post-quantum
+signature as well. Making it needs Node 24 (ML-DSA); any `node:24` container works:
+
+```sh
+docker run --rm -v "$PWD":/w -w /w node:24 node -e '
+const { writeFileSync } = require("node:fs");
+crypto.subtle.generateKey({ name: "ML-DSA-65" }, true, ["sign", "verify"]).then(async (pair) => {
+  const seed = Buffer.from(await crypto.subtle.exportKey("raw-seed", pair.privateKey));
+  const raw = Buffer.from(await crypto.subtle.exportKey("raw-public", pair.publicKey));
+  writeFileSync("caller-mldsa.key", seed.toString("base64url"), { mode: 0o600 });
+  console.log(raw.toString("base64url"));
+});' > caller-mldsa.pub
+# caller-mldsa.key: the private key (base64url of the 32-byte seed), for Secret Manager.
+gcloud secrets create sealed-box-caller-mldsa-key --project=API_PROJECT --data-file=caller-mldsa.key
+rm -f caller-mldsa.key
+# caller-mldsa.pub: the raw public key, base64url (2603 characters), for CALLER_MLDSA_PUBLIC_KEY.
+```
+
+The API reads it as `SEALED_BOX_CALLER_MLDSA_KEY` and adds the ML-DSA part only for a box that
+reports 0.4.0 or later. Give the box the public half as `CALLER_MLDSA_PUBLIC_KEY` (step 9) only
+once the API holds the private half: from then on the box refuses tokens without the ML-DSA part.
+
 ## 5. Service account for the VM (no key access)
 
 ```sh
@@ -269,6 +291,7 @@ only to change one):
 | `SKILL_RUNS_PER_PROVIDER_PER_DAY` | `5000`                 | skill-run ceiling per provider           |
 | `SKILL_RUNS_PER_SPACE_PER_DAY`    | `200`                  | skill-run ceiling per space              |
 | `SKILL_RUN_STATE_TTL_HOURS`       | `168`                  | skill-run state lifetime, 1–720          |
+| `CALLER_MLDSA_PUBLIC_KEY`         | unset                  | 0.4.0: require ML-DSA-65 caller tokens   |
 
 ## 10. Check it
 
@@ -367,3 +390,64 @@ gcloud compute firewall-rules update sealed-box-from-api --rules=tcp:8080,tcp:84
 
 A restart makes new keys, including the TLS key: The API notices the new key, reads `/v1/identity`
 again, checks it against the attestation and pins the new key.
+
+### Releasing 0.4.0 (post-quantum signatures)
+
+0.4.0 signs every receipt twice, with Ed25519 as before and with ML-DSA-65 over the same bytes
+(`mldsaSignature`), and lists the ML-DSA-65 receipt key in `/v1/identity` (`receiptKey.mldsa`),
+bound to the attestation by a fifth nonce. The TLS listener's key and certificate are ML-DSA-65
+instead of Ed25519 (the key exchange stays X25519MLKEM768 only). Caller tokens may carry a third
+part, an ML-DSA-65 signature; with the new `CALLER_MLDSA_PUBLIC_KEY` (a tee-env variable the launch
+policy allows) set, the box requires it. Every 0.3 request keeps working while that variable is
+unset.
+
+1. Allspice's API deploys first: code that reads the new identity and receipt fields and sends
+   hybrid tokens to a 0.4.0 box, with `SEALED_BOX_CALLER_MLDSA_KEY` set (step 4c), and
+   `IMAGE_DIGEST_0_4_0` added to its `SEALED_BOX_RELEASES` (so build step 2 first, then deploy).
+   The API keeps sending Ed25519-only tokens while the box still reports 0.3.0.
+2. Build and push, record the digest, and admit it on the key ring (step 4a):
+
+   ```sh
+   # src/version.ts is 0.4.0.
+   docker buildx build --platform linux/amd64 \
+     -t us-docker.pkg.dev/alli-sealed/sealed-box/box:0.4.0 --push .
+   docker buildx imagetools inspect us-docker.pkg.dev/alli-sealed/sealed-box/box:0.4.0
+   # IMAGE_DIGEST_0_4_0 is the digest it prints. Then the step 4a binding for that digest.
+   ```
+
+3. Switch the VM and give the box the API's ML-DSA public key, then stop and start it (not
+   `reset`). The IP stays.
+
+   ```sh
+   gcloud compute instances add-metadata sealed-box-1 --project=alli-sealed --zone=us-central1-b \
+     --metadata=tee-image-reference=us-docker.pkg.dev/alli-sealed/sealed-box/box@IMAGE_DIGEST_0_4_0
+   gcloud compute instances add-metadata sealed-box-1 --project=alli-sealed --zone=us-central1-b \
+     --metadata-from-file=tee-env-CALLER_MLDSA_PUBLIC_KEY=caller-mldsa.pub
+   gcloud compute instances stop sealed-box-1 --project=alli-sealed --zone=us-central1-b
+   gcloud compute instances start sealed-box-1 --project=alli-sealed --zone=us-central1-b
+   ```
+
+   `caller-mldsa.pub` holds the 2603-character public key from step 4c, on one line. To move to
+   0.4.0 without requiring ML-DSA tokens yet, leave out the second command; add it at a later stop
+   and start.
+
+4. Check:
+   - `/v1/identity` from the API's server: `boxVersion` 0.4.0, the new `imageDigest`,
+     `receiptKey.mldsa` present and `tlsKey.alg` `"ML-DSA-65"`.
+   - The box's boot log line shows `hybridTokens: true` when `CALLER_MLDSA_PUBLIC_KEY` is set.
+   - The TLS listener, from the API's VM, with Node 24's own TLS:
+
+     ```sh
+     docker run --rm --network host node:24 node -e '
+     const s = require("node:tls").connect({ host: "BOX_INTERNAL_IP", port: 8443,
+       ecdhCurve: "X25519MLKEM768", rejectUnauthorized: false }, () => {
+       console.log(s.getProtocol(), s.getEphemeralKeyInfo().name,
+         s.getPeerX509Certificate().publicKey.asymmetricKeyType);
+       s.end();
+     });'
+     # Expect: TLSv1.3 X25519MLKEM768 ml-dsa-65
+     ```
+
+   - A Provider page upload and an ask work, and the next receipt (the API's admin command
+     `provider seal-receipts --force`) is kept as verified, with its `mldsaSignature`.
+5. Remove the 0.3.0 digest's key-ring binding.

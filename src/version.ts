@@ -1,2 +1,2 @@
 /** Released box version. Bumped with every release; each release has its own image digest. */
-export const BOX_VERSION = "0.3.0";
+export const BOX_VERSION = "0.4.0";

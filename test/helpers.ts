@@ -46,6 +46,14 @@ export async function callerKeys() {
   ])) as CryptoKeyPair;
 }
 
+/** 0.4.0: an ML-DSA-65 pair for hybrid caller tokens, made at run time. */
+export async function callerMldsaKeys() {
+  return (await crypto.subtle.generateKey({ name: "ML-DSA-65" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+}
+
 export function token(
   privateKey: CryptoKey,
   claims: Partial<CallerClaims> & Pick<CallerClaims, "purpose">,
@@ -68,6 +76,8 @@ export async function makeBox(
     attestor?: Attestor;
     now?: () => number;
     caller?: CryptoKeyPair;
+    /** 0.4.0: the API's ML-DSA-65 pair; when given, the box requires hybrid caller tokens. */
+    callerMldsa?: CryptoKeyPair;
     /** The test KMS fake's master key: pass the same one to a second box to simulate a restart. */
     masterKey?: Uint8Array;
     skillRunStateTtlHours?: number;
@@ -87,6 +97,7 @@ export async function makeBox(
       auditLog: new LocalAuditLogReader(options.changes ?? []),
     },
     callerPublicKey: caller.publicKey,
+    callerMldsaPublicKey: options.callerMldsa?.publicKey ?? null,
     limits: { ...DEFAULT_LIMITS, ...options.limits },
     boxVersion: "test",
     ...(options.now ? { now: options.now } : {}),

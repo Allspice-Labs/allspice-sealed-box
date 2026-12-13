@@ -66,10 +66,13 @@ phone number. Skills are instructions the agent acts on, so every check applies 
 From 0.3.0 the box also serves every route over TLS on port 8443, with TLS 1.3 and the hybrid
 post-quantum key exchange X25519MLKEM768 as the only options. Its TLS key is made inside the
 attested image and listed in `/v1/identity` (`tlsKey.spkiSha256`), and Allspice's API pins it. The
-plain port 8080 stays until the API has moved; `PLAIN_LISTENER=off` turns it off.
+plain port 8080 stays until the API has moved; `PLAIN_LISTENER=off` turns it off. From 0.4.0 the
+TLS key is ML-DSA-65, so the handshake's signature is post-quantum as well as its key exchange.
 
 All routes take and return JSON, are reachable only from Allspice's internal network, and require a
-short-lived token signed by the Allspice API for that route (`src/crypto/caller-token.ts`).
+short-lived token signed by the Allspice API for that route (`src/crypto/caller-token.ts`). From
+0.4.0 the token can carry an ML-DSA-65 signature beside the Ed25519 one; when the box is given
+`CALLER_MLDSA_PUBLIC_KEY`, it requires both.
 
 | Route                | Returns                                                                         |
 | -------------------- | ------------------------------------------------------------------------------- |
@@ -131,8 +134,9 @@ off and refuses to call it otherwise (`src/adapters/gcp/vertex.ts`).
 ### The box
 
 `GET /v1/identity` returns the box's version, its image digest, its public keys (the drop key
-uploads are encrypted to, the receipt key receipts are signed with, and from 0.3.0 the ML-KEM-768
-half of the hybrid drop key and the TLS key) and Google's attestation token. The token's nonces
+uploads are encrypted to, the receipt key receipts are signed with, from 0.3.0 the ML-KEM-768
+half of the hybrid drop key and the TLS key, and from 0.4.0 the ML-DSA-65 half of the receipt key)
+and Google's attestation token. The token's nonces
 are the SHA-256 of each public key, so the token proves those keys were made inside the attested
 image. `verifyIdentity` in `src/client/verify.ts` checks all of this:
 
@@ -142,7 +146,8 @@ image. `verifyIdentity` in `src/client/verify.ts` checks all of this:
 2. it describes a production Confidential Space image (`swname` = `CONFIDENTIAL_SPACE`,
    `dbgstat` = `disabled-since-boot`);
 3. its nonces include the hash of the drop key and of the receipt key, and of the ML-KEM drop key
-   (`dropKey.hybrid.kem.publicKey`) and the TLS key (`tlsKey.spkiSha256`) when the box lists them;
+   (`dropKey.hybrid.kem.publicKey`), the TLS key (`tlsKey.spkiSha256`) and the ML-DSA-65 receipt
+   key (`receiptKey.mldsa.publicKey`) when the box lists them;
 4. its `submods.container.image_digest` equals the digest published for the release.
 
 The box creates new keys each time it starts, so check its identity again after a restart.
@@ -166,15 +171,24 @@ node bin/check-receipt.ts receipt.json sha256:<published digest>
 
 The script fetches Google's attestation keys, checks the box identity as of the receipt's issue
 time (an attestation token only lasts about an hour, so it can't be checked against the current
-time), and then checks the signature. Leave out the digest to have it printed for you to compare.
-From your own code:
+time), and then checks the signatures. Leave out the digest to have it printed for you to compare.
+
+From 0.4.0 every receipt carries two signatures over the same bytes: `signature` (Ed25519) and
+`mldsaSignature` (ML-DSA-65, post-quantum). The script prints the result of each. It needs Node 24
+to check the ML-DSA-65 signature; on a runtime without ML-DSA it checks the Ed25519 signature and
+says the other wasn't checked. From your own code:
 
 ```ts
-import { verifyReceipt } from "./src/client/verify.ts";
-const ok = await verifyReceipt(receipt.payload, receipt.signature, identity.receiptKey.jwk);
+import { verifyReceiptSignatures } from "./src/client/verify.ts";
+const result = await verifyReceiptSignatures(receipt.payload, receipt, identity.receiptKey);
+// { ok, ed25519: "valid" | "invalid", mldsa: "valid" | "invalid" | "unsupported" | "missing" | "absent" }
 ```
 
-`ok` is true only if the receipt was signed by the box whose identity you verified. In the payload,
+`ok` is true only if the receipt was signed by the box whose identity you verified: the Ed25519
+signature is valid, and the ML-DSA-65 signature is valid or couldn't be checked in this runtime.
+A receipt whose box lists an ML-DSA-65 key but which has no ML-DSA-65 signature fails. Receipts
+from boxes before 0.4.0 have only `signature`; `verifyReceipt(payload, signature, jwk)` still
+checks that one alone. In the payload,
 an empty `keyRuleChanges` list means nobody changed the rules around your key during the period;
 each entry gives the time, the change and who made it. Use counts (`usesByDay`, and `usesByItem` per
 library or skill) are kept in memory and restart from zero when the box restarts; `usesCountedSince`
@@ -203,6 +217,8 @@ node bin/seal-upload.ts identity.json <provider id> <kind> content.json > envelo
   encrypted to its P-256 and ML-KEM-768 keys together, and version 1 envelopes (P-256 only).
   The upload page and `bin/seal-upload.ts` make version 2 where WebCrypto has ML-KEM-768
   (Node 24, current Chrome) and version 1 elsewhere.
+- Post-quantum receipt checks need ML-DSA in the runtime. Node 24 has it; where a browser
+  doesn't, the Provider page checks the Ed25519 signature and says so.
 - Allspice builds and releases the image. Each release has to be admitted to your key's rule, and
   that change appears on your receipts.
 - The content check is a set of patterns. It catches common problems and occasionally flags harmless

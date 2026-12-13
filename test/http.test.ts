@@ -34,7 +34,8 @@ describe("HTTP API", async () => {
       "receiptKey",
       "tlsKey",
     ]);
-    expect(body.tlsKey).toEqual({ alg: "Ed25519", spkiSha256: expect.any(String) });
+    // 0.4.0: the TLS key is ML-DSA-65.
+    expect(body.tlsKey).toEqual({ alg: "ML-DSA-65", spkiSha256: expect.any(String) });
     expect(body.dropKey.hybrid).toMatchObject({
       alg: "ECDH-ES+ML-KEM-768+HKDF-SHA256+A256GCM",
       kem: { alg: "ML-KEM-768" },
@@ -49,6 +50,8 @@ describe("HTTP API", async () => {
     expect(body.receiptKey).toEqual({
       alg: "Ed25519",
       jwk: { kty: "OKP", crv: "Ed25519", x: expect.any(String) },
+      // 0.4.0: the post-quantum half of the receipt key.
+      mldsa: { alg: "ML-DSA-65", publicKey: expect.any(String) },
     });
   });
 

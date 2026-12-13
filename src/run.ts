@@ -36,7 +36,11 @@ export async function runBox(
   plainOn = true,
 ): Promise<{ plain: Server | null; tls: TlsServer }> {
   const box = await Box.create({ ...options, boxVersion: BOX_VERSION });
-  log("boot", { mode, boxVersion: BOX_VERSION });
+  log("boot", {
+    mode,
+    boxVersion: BOX_VERSION,
+    hybridTokens: Boolean(options.callerMldsaPublicKey),
+  });
   setInterval(() => {
     const dropped = box.cache.sweep();
     if (dropped) log("cache_evict", { count: dropped });

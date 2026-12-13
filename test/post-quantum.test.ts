@@ -98,7 +98,7 @@ describe("identity binds the new keys", () => {
     const identity = await box.identity();
     expect(identity.dropKey.hybrid.kem.alg).toBe("ML-KEM-768");
     expect(identity.tlsKey.spkiSha256).toBe(box.keys.tls.spkiSha256);
-    expect(box.keys.nonces).toHaveLength(4);
+    expect(box.keys.nonces).toHaveLength(5);
     expect(box.keys.nonces).toContain(await rawKeyNonce(identity.dropKey.hybrid.kem.publicKey));
     expect(box.keys.nonces).toContain(hashNonce(identity.tlsKey.spkiSha256));
     for (const nonce of box.keys.nonces) expect(nonce.length).toBeLessThanOrEqual(74);
@@ -131,7 +131,12 @@ describe("TLS listener", () => {
     const id = makeTlsIdentity();
     const cert = new X509Certificate(id.certPem);
     expect(cert.subject).toContain("allspice-sealed-box");
-    expect(cert.publicKey.asymmetricKeyType).toBe("ed25519");
+    // 0.4.0: ML-DSA-65.
+    expect(cert.publicKey.asymmetricKeyType).toBe("ml-dsa-65");
+    // The signature algorithm is OID 2.16.840.1.101.3.4.3.18, inside the certificate and after it.
+    const oid = Buffer.from("300b0609608648016503040312", "hex");
+    expect(cert.raw.indexOf(oid)).toBeGreaterThan(0);
+    expect(cert.raw.lastIndexOf(oid)).toBeGreaterThan(cert.raw.indexOf(oid));
     expect(cert.verify(cert.publicKey)).toBe(true);
     const spki = cert.publicKey.export({ type: "spki", format: "der" });
     expect(createHash("sha256").update(spki).digest("base64url")).toBe(id.spkiSha256);
@@ -163,7 +168,9 @@ describe("TLS listener", () => {
     const { box, port } = await listen();
     const socket = await handshake(port, { ecdhCurve: "X25519MLKEM768" });
     expect(socket.getProtocol()).toBe("TLSv1.3");
-    const spki = socket.getPeerX509Certificate()?.publicKey.export({ type: "spki", format: "der" });
+    const peer = socket.getPeerX509Certificate();
+    expect(peer?.publicKey.asymmetricKeyType).toBe("ml-dsa-65");
+    const spki = peer?.publicKey.export({ type: "spki", format: "der" });
     expect(
       createHash("sha256")
         .update(spki as Buffer)

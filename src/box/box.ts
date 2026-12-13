@@ -61,6 +61,7 @@ import {
   generateBoxKeys,
   openEnvelope,
   signReceiptPayload,
+  signReceiptPayloadMlDsa,
 } from "../crypto/box-keys.ts";
 import { type CallerClaims, type Purpose, verifyCallerToken } from "../crypto/caller-token.ts";
 import { MAX_STATE_CHARS, type RunKey, RunStates } from "../crypto/run-state.ts";
@@ -113,6 +114,11 @@ const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
 export type BoxOptions = {
   adapters: Adapters;
   callerPublicKey: CryptoKey;
+  /**
+   * 0.4.0: the API's ML-DSA-65 public key (CALLER_MLDSA_PUBLIC_KEY). When given, every caller
+   * token must also carry a valid ML-DSA-65 signature.
+   */
+  callerMldsaPublicKey?: CryptoKey | null;
   limits: Limits;
   boxVersion: string;
   now?: () => number;
@@ -329,6 +335,7 @@ export class Box {
   readonly cache: OpenedCache;
   private readonly adapters: Adapters;
   private readonly callerPublicKey: CryptoKey;
+  private readonly callerMldsaPublicKey: CryptoKey | null;
   private readonly boxVersion: string;
   private readonly now: () => number;
   private readonly runStates: RunStates;
@@ -338,6 +345,7 @@ export class Box {
   private constructor(options: BoxOptions & { keys: BoxKeys }) {
     this.adapters = options.adapters;
     this.callerPublicKey = options.callerPublicKey;
+    this.callerMldsaPublicKey = options.callerMldsaPublicKey ?? null;
     this.boxVersion = options.boxVersion;
     this.now = options.now ?? Date.now;
     this.keys = options.keys;
@@ -365,6 +373,7 @@ export class Box {
       token,
       { purpose, providerId, itemId },
       new Date(this.now()),
+      this.callerMldsaPublicKey,
     );
   }
 
@@ -389,9 +398,14 @@ export class Box {
         // 0.3.0: version 2 uploads are encrypted to this and the P-256 key together.
         hybrid: this.keys.kem.hybrid,
       },
-      receiptKey: { alg: "Ed25519", jwk: this.keys.receipt.jwk },
-      // 0.3.0: the key the box's TLS listener presents; Allspice's API pins it.
-      tlsKey: { alg: "Ed25519", spkiSha256: this.keys.tls.spkiSha256 },
+      // 0.4.0: `mldsa`, the post-quantum half; receipts carry a signature from each.
+      receiptKey: {
+        alg: "Ed25519",
+        jwk: this.keys.receipt.jwk,
+        mldsa: this.keys.receipt.mldsa.publicKey,
+      },
+      // 0.3.0: the key the box's TLS listener presents; Allspice's API pins it. ML-DSA-65 from 0.4.0.
+      tlsKey: { alg: this.keys.tls.alg, spkiSha256: this.keys.tls.spkiSha256 },
       attestation: this.attestation.token,
     };
   }
@@ -943,6 +957,11 @@ export class Box {
       issuedAt: to.toISOString(),
     };
     log("receipt", { providerId, count: rules.ok ? rules.changes.length : -1 });
-    return { payload, signature: await signReceiptPayload(this.keys, payload) };
+    return {
+      payload,
+      signature: await signReceiptPayload(this.keys, payload),
+      // 0.4.0: a post-quantum signature over the same bytes; `signature` stays for older checkers.
+      mldsaSignature: await signReceiptPayloadMlDsa(this.keys, payload),
+    };
   }
 }

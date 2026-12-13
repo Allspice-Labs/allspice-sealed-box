@@ -54,6 +54,8 @@ export const LOG_FIELDS = [
   "mode",
   "port",
   "boxVersion",
+  // 0.4.0: whether caller tokens must carry an ML-DSA-65 signature (CALLER_MLDSA_PUBLIC_KEY set).
+  "hybridTokens",
 ] as const;
 export type LogField = (typeof LOG_FIELDS)[number];
 export type LogFields = Partial<Record<LogField, number | string | boolean>>;

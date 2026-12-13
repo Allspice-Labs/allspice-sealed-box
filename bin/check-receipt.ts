@@ -5,17 +5,24 @@
  *   node bin/check-receipt.ts receipt.json [image digest]
  *
  * receipt.json   the file from "Download receipt": { payload, signature, box }, where `box` is the
- *                identity of the box that signed it (its /v1/identity answer at the time).
+ *                identity of the box that signed it (its /v1/identity answer at the time). From
+ *                0.4.0 it also has `mldsaSignature`, the post-quantum signature.
  * image digest   the digest published for the release you expect (sha256:...). Without it, the
  *                script prints the attested digest for you to compare yourself.
  *
  * Checks that Google's attestation service signed the box's identity, that it was a production
  * Confidential Space image when the receipt was issued, that the receipt key belongs to that
- * image, and that the receipt was signed with it. The only network call is to Google, for its
+ * image, and that the receipt was signed with it. From 0.4.0 it checks both signatures (Ed25519
+ * and ML-DSA-65) and prints each result. The only network call is to Google, for its
  * attestation keys. Uses only Node 24 itself and src/client/verify.ts.
  */
 import { readFileSync } from "node:fs";
-import { type Ed25519PublicJwk, verifyIdentity, verifyReceipt } from "../src/client/verify.ts";
+import {
+  type Ed25519PublicJwk,
+  type MlDsaPublicKey,
+  verifyIdentity,
+  verifyReceiptSignatures,
+} from "../src/client/verify.ts";
 
 const DISCOVERY = "https://confidentialcomputing.googleapis.com/.well-known/openid-configuration";
 
@@ -28,11 +35,12 @@ if (!receiptPath) {
 type Receipt = {
   payload?: Record<string, unknown>;
   signature?: string;
+  mldsaSignature?: string | null;
   box?: {
     boxVersion?: string;
     attestation: string | null;
     dropKey: { jwk: { kty: "EC"; x: string; y: string } };
-    receiptKey: { jwk: Ed25519PublicJwk };
+    receiptKey: { jwk: Ed25519PublicJwk; mldsa?: MlDsaPublicKey | null };
   } | null;
 };
 
@@ -57,8 +65,27 @@ const jwks = await (await fetch(discovery.jwks_uri)).json();
 const digest = expectedDigest ?? String(payload.imageDigest ?? "");
 const identity = await verifyIdentity(box, digest, jwks, issuedAt);
 if (!identity.ok) fail(`the box identity: ${identity.reason}`);
-if (!(await verifyReceipt(payload, signature, box.receiptKey.jwk)))
-  fail("the signature isn't the box's");
+const signatures = await verifyReceiptSignatures(
+  payload,
+  { signature, mldsaSignature: receipt.mldsaSignature ?? null },
+  box.receiptKey,
+);
+const MLDSA_RESULT = {
+  valid: "valid",
+  invalid: "NOT VALID",
+  unsupported: "not checked (this Node has no ML-DSA; use Node 24)",
+  missing:
+    "MISSING (the box lists an ML-DSA key, but the file has no ML-DSA signature, or the other way round)",
+  absent: "none (receipts from boxes before 0.4.0 have only Ed25519)",
+} as const;
+const signatureLines = [
+  `  Ed25519       ${signatures.ed25519 === "valid" ? "valid" : "NOT VALID"}`,
+  `  ML-DSA-65     ${MLDSA_RESULT[signatures.mldsa]}`,
+];
+if (!signatures.ok) {
+  process.stdout.write(`${signatureLines.join("\n")}\n`);
+  fail("the signatures aren't the box's");
+}
 if (payload.imageDigest !== identity.imageDigest || payload.boxVersion !== box.boxVersion)
   fail("the receipt names a different image or version than the box");
 
@@ -70,6 +97,7 @@ const changes = payload.keyRuleChanges;
 const period = payload.period as { from?: string; to?: string } | undefined;
 const lines = [
   "OK: signed by an attested sealed box.",
+  ...signatureLines,
   `  Box version   ${box.boxVersion}`,
   `  Image digest  ${identity.imageDigest}`,
   expectedDigest

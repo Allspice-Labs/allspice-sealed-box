@@ -8,7 +8,7 @@ import { GcpAuditLogReader } from "./adapters/gcp/audit-log.ts";
 import { GcpKeyService } from "./adapters/gcp/kms.ts";
 import { VertexModel } from "./adapters/gcp/vertex.ts";
 import { gcpConfigFromEnv } from "./config.ts";
-import { importCallerPublicKey } from "./crypto/caller-token.ts";
+import { importCallerMldsaPublicKey, importCallerPublicKey } from "./crypto/caller-token.ts";
 import { makeEgress } from "./egress.ts";
 import { installCrashGuards, runBox } from "./run.ts";
 
@@ -24,6 +24,9 @@ await runBox(
       auditLog: new GcpAuditLogReader(egress),
     },
     callerPublicKey: await importCallerPublicKey(config.callerPublicKey),
+    callerMldsaPublicKey: config.callerMldsaPublicKey
+      ? await importCallerMldsaPublicKey(config.callerMldsaPublicKey)
+      : null,
     limits: config.limits,
     skillRunStateTtlHours: config.skillRunStateTtlHours,
   },

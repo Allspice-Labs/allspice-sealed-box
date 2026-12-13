@@ -1,7 +1,8 @@
 /**
- * The box's TLS identity (0.3.0): an Ed25519 key pair made in memory at start and never stored,
- * and a self-signed X.509 certificate for it, built here with a few lines of DER so the box keeps
- * no dependencies.
+ * The box's TLS identity (0.3.0): a key pair made in memory at start and never stored, and a
+ * self-signed X.509 certificate for it, built here with a few lines of DER so the box keeps no
+ * dependencies. From 0.4.0 the key is ML-DSA-65 (FIPS 204, OID 2.16.840.1.101.3.4.3.18), so the
+ * certificate's signature is post-quantum too; 0.3.0 used Ed25519.
  *
  * Nobody checks this certificate against a certificate authority. Allspice's API pins the key
  * instead: `/v1/identity` lists `tlsKey.spkiSha256`, the base64url SHA-256 of the key's
@@ -10,13 +11,13 @@
  * key its connection presented is that key (Allspice's API).
  *
  * The private key stays a Node KeyObject; TLS needs it as PEM in memory, which never leaves the
- * process. Only key exchange protects the traffic, and that is post-quantum (X25519MLKEM768, the
- * only group the server accepts); the certificate's Ed25519 signature only proves the box's
- * identity during the handshake.
+ * process. Key exchange protects the traffic, and that is post-quantum (X25519MLKEM768, the only
+ * group the server accepts); the ML-DSA-65 signature in the handshake proves the box's identity.
  */
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 
 export type TlsIdentity = {
+  alg: "ML-DSA-65";
   keyPem: string;
   certPem: string;
   /** base64url SHA-256 of the DER SubjectPublicKeyInfo. */
@@ -39,8 +40,8 @@ function tlv(tag: number, ...parts: Buffer[]): Buffer {
 
 const seq = (...parts: Buffer[]) => tlv(0x30, ...parts);
 const set = (...parts: Buffer[]) => tlv(0x31, ...parts);
-// OID 1.3.101.112 (Ed25519) and 2.5.4.3 (commonName), pre-encoded.
-const ED25519_ALG = seq(Buffer.from("06032b6570", "hex"));
+// OID 2.16.840.1.101.3.4.3.18 (ML-DSA-65, no parameters) and 2.5.4.3 (commonName), pre-encoded.
+const MLDSA65_ALG = seq(Buffer.from("0609608648016503040312", "hex"));
 const COMMON_NAME = Buffer.from("0603550403", "hex");
 
 function utcTime(date: Date): Buffer {
@@ -61,7 +62,7 @@ function pem(label: string, der: Buffer): string {
 
 /** A fresh TLS key and its self-signed certificate (X.509 v1, CN allspice-sealed-box). */
 export function makeTlsIdentity(now = new Date()): TlsIdentity {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const { publicKey, privateKey } = generateKeyPairSync("ml-dsa-65");
   const spki = publicKey.export({ format: "der", type: "spki" });
   const name = seq(set(seq(COMMON_NAME, tlv(0x0c, Buffer.from("allspice-sealed-box", "utf8")))));
   const notBefore = new Date(now.getTime() - 3_600_000);
@@ -69,16 +70,17 @@ export function makeTlsIdentity(now = new Date()): TlsIdentity {
   const notAfter = new Date(now.getTime() + 365 * 86_400_000);
   const tbs = seq(
     positiveInteger(randomBytes(16)),
-    ED25519_ALG,
+    MLDSA65_ALG,
     name,
     seq(utcTime(notBefore), utcTime(notAfter)),
     name,
     spki,
   );
   const signature = sign(null, tbs, privateKey);
-  const certificate = seq(tbs, ED25519_ALG, tlv(0x03, Buffer.from([0]), signature));
+  const certificate = seq(tbs, MLDSA65_ALG, tlv(0x03, Buffer.from([0]), signature));
   const hash = createHash("sha256").update(spki).digest();
   return {
+    alg: "ML-DSA-65",
     keyPem: privateKey.export({ format: "pem", type: "pkcs8" }) as string,
     certPem: pem("CERTIFICATE", certificate),
     spkiSha256: hash.toString("base64url"),
