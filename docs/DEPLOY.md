@@ -240,7 +240,7 @@ gcloud compute networks peerings create sealed-to-api --project=alli-sealed --ne
 
 ```sh
 gcloud compute instances create sealed-box-1 \
-  --project=alli-sealed --zone=us-central1-a \
+  --project=alli-sealed --zone=us-central1-b \
   --confidential-compute-type=SEV --machine-type=n2d-standard-2 \
   --maintenance-policy=MIGRATE --shielded-secure-boot \
   --image-project=confidential-space-images --image-family=confidential-space \
@@ -295,10 +295,10 @@ refused in between.
 4. Switch the VM in place, keeping its internal IP:
 
    ```sh
-   gcloud compute instances add-metadata sealed-box-1 --project=alli-sealed --zone=us-central1-a \
+   gcloud compute instances add-metadata sealed-box-1 --project=alli-sealed --zone=us-central1-b \
      --metadata=tee-image-reference=us-docker.pkg.dev/alli-sealed/sealed-box/box@NEW_DIGEST
-   gcloud compute instances stop sealed-box-1 --project=alli-sealed --zone=us-central1-a
-   gcloud compute instances start sealed-box-1 --project=alli-sealed --zone=us-central1-a
+   gcloud compute instances stop sealed-box-1 --project=alli-sealed --zone=us-central1-b
+   gcloud compute instances start sealed-box-1 --project=alli-sealed --zone=us-central1-b
    ```
 
    Use stop and start, not `reset`: Confidential Space treats a reset as a failed shutdown and
